@@ -1,3 +1,7 @@
 src/*.class
 *.txt
 target/
+docs/technical-report.md
+docs/technical-report.md
+docs/technical-report.html
+mydb.pdf
