@@ -11,18 +11,10 @@ public final class BankingApplication {
 
     public static void main(String[] args) {
         boolean demo = List.of(args).contains("--demo");
-        String jdbcUrl = System.getenv().getOrDefault("BANK_DB_URL", "jdbc:mariadb://localhost:3306/novaEcommerce");
-        String dbUser = System.getenv("BANK_DB_USER");
-        String dbPassword = System.getenv("BANK_DB_PASSWORD");
-        if (dbUser == null || dbPassword == null) {
-            System.err.println("Set BANK_DB_USER and BANK_DB_PASSWORD before starting the application.");
-            System.exit(1);
-            return;
-        }
-        try (BankingRepository repository = new BankingRepository(jdbcUrl, dbUser, dbPassword); Scanner scanner = new Scanner(System.in)) {
+        try (BankingRepository repository = new BankingRepository("jdbc:sqlite:banking.db"); Scanner scanner = new Scanner(System.in)) {
             BankingService service = new BankingService(repository);
             if (demo) service.createDemoAccounts();
-            System.out.println("Banking & Financial Transaction Management System (MariaDB/JDBC)");
+            System.out.println("Banking & Financial Transaction Management System (SQLite/JDBC)");
             runMenu(scanner, service);
         } catch (SQLException exception) {
             System.err.println("Database error: " + exception.getMessage());

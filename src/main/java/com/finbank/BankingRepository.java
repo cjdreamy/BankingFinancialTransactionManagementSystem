@@ -7,29 +7,20 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 
-/** MariaDB-backed JDBC persistence for accounts and their immutable transaction ledger. */
+/** SQLite-backed JDBC persistence for accounts and their immutable transaction ledger. */
 public final class BankingRepository implements AutoCloseable {
     private final Connection connection;
-    private final boolean sqlite;
 
     public BankingRepository(String jdbcUrl) throws SQLException {
         connection = DriverManager.getConnection(jdbcUrl);
-        sqlite = jdbcUrl.startsWith("jdbc:sqlite:");
-        initializeSchema();
-    }
-
-    public BankingRepository(String jdbcUrl, String username, String password) throws SQLException {
-        connection = DriverManager.getConnection(jdbcUrl, username, password);
-        sqlite = jdbcUrl.startsWith("jdbc:sqlite:");
         initializeSchema();
     }
 
     private void initializeSchema() throws SQLException {
         try (Statement statement = connection.createStatement()) {
-            if (sqlite) {
-                statement.execute("PRAGMA foreign_keys = ON");
-                statement.execute("""
-                    CREATE TABLE IF NOT EXISTS bank_accounts (
+            statement.execute("PRAGMA foreign_keys = ON");
+            statement.execute("""
+                CREATE TABLE IF NOT EXISTS accounts (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
                         owner TEXT NOT NULL,
                         account_type TEXT NOT NULL,
@@ -39,10 +30,10 @@ public final class BankingRepository implements AutoCloseable {
                         created_at TEXT NOT NULL
                     )
                     """);
-                statement.execute("""
-                    CREATE TABLE IF NOT EXISTS bank_transactions (
+            statement.execute("""
+                    CREATE TABLE IF NOT EXISTS transactions (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        account_id INTEGER NOT NULL REFERENCES bank_accounts(id),
+                        account_id INTEGER NOT NULL REFERENCES accounts(id),
                         transaction_type TEXT NOT NULL,
                         amount DECIMAL(19,2) NOT NULL,
                         balance_after DECIMAL(19,2) NOT NULL,
@@ -50,51 +41,21 @@ public final class BankingRepository implements AutoCloseable {
                         created_at TEXT NOT NULL
                     )
                     """);
-                statement.execute("CREATE INDEX IF NOT EXISTS idx_bank_transactions_account_time ON bank_transactions(account_id, created_at)");
-            } else {
-                statement.execute("""
-                    CREATE TABLE IF NOT EXISTS bank_accounts (
-                        id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
-                        owner VARCHAR(200) NOT NULL,
-                        account_type VARCHAR(30) NOT NULL,
-                        balance DECIMAL(19,2) NOT NULL,
-                        overdraft_limit DECIMAL(19,2) NULL,
-                        maturity_date DATE NULL,
-                        created_at DATETIME(6) NOT NULL
-                    ) ENGINE=InnoDB
-                    """);
-                statement.execute("""
-                    CREATE TABLE IF NOT EXISTS bank_transactions (
-                        id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
-                        account_id BIGINT NOT NULL,
-                        transaction_type VARCHAR(30) NOT NULL,
-                        amount DECIMAL(19,2) NOT NULL,
-                        balance_after DECIMAL(19,2) NOT NULL,
-                        description VARCHAR(255) NOT NULL,
-                        created_at DATETIME(6) NOT NULL,
-                        CONSTRAINT fk_bank_transactions_account FOREIGN KEY (account_id) REFERENCES bank_accounts(id),
-                        INDEX idx_bank_transactions_account_time (account_id, created_at)
-                    ) ENGINE=InnoDB
-                    """);
-            }
+                statement.execute("CREATE INDEX IF NOT EXISTS idx_transactions_account_time ON transactions(account_id, created_at)");
         }
     }
 
     public synchronized long createAccount(BankAccount account) throws SQLException {
-        String sql = "INSERT INTO bank_accounts(owner, account_type, balance, overdraft_limit, maturity_date, created_at) VALUES(?,?,?,?,?,?)";
+            String sql = "INSERT INTO accounts(owner, account_type, balance, overdraft_limit, maturity_date, created_at) VALUES(?,?,?,?,?,?)";
         try (PreparedStatement statement = connection.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
             statement.setString(1, account.getOwner());
             statement.setString(2, account.getType());
             statement.setBigDecimal(3, account.getBalance());
             if (account instanceof CurrentAccount current) statement.setBigDecimal(4, current.getOverdraftLimit());
             else statement.setNull(4, Types.DECIMAL);
-            if (account instanceof FixedDepositAccount fixed) {
-                if (sqlite) statement.setString(5, fixed.getMaturityDate().toString());
-                else statement.setDate(5, Date.valueOf(fixed.getMaturityDate()));
-            }
+            if (account instanceof FixedDepositAccount fixed) statement.setString(5, fixed.getMaturityDate().toString());
             else statement.setNull(5, Types.VARCHAR);
-            if (sqlite) statement.setString(6, account.getCreatedAt().toString());
-            else statement.setTimestamp(6, Timestamp.valueOf(account.getCreatedAt()));
+            statement.setString(6, account.getCreatedAt().toString());
             statement.executeUpdate();
             try (ResultSet keys = statement.getGeneratedKeys()) {
                 if (!keys.next()) throw new SQLException("Database did not return an account ID.");
@@ -110,8 +71,8 @@ public final class BankingRepository implements AutoCloseable {
                                                 String type, BigDecimal amount, String description) throws SQLException {
         BigDecimal oldBalance = account.getBalance();
         connection.setAutoCommit(false);
-           try (PreparedStatement update = connection.prepareStatement("UPDATE bank_accounts SET balance=? WHERE id=?");
-               PreparedStatement insert = connection.prepareStatement("INSERT INTO bank_transactions(account_id, transaction_type, amount, balance_after, description, created_at) VALUES(?,?,?,?,?,?)")) {
+                try (PreparedStatement update = connection.prepareStatement("UPDATE accounts SET balance=? WHERE id=?");
+                         PreparedStatement insert = connection.prepareStatement("INSERT INTO transactions(account_id, transaction_type, amount, balance_after, description, created_at) VALUES(?,?,?,?,?,?)")) {
             update.setBigDecimal(1, nextBalance);
             update.setLong(2, account.getId());
             if (update.executeUpdate() != 1) throw new SQLException("Account no longer exists.");
@@ -120,8 +81,7 @@ public final class BankingRepository implements AutoCloseable {
             insert.setBigDecimal(3, amount);
             insert.setBigDecimal(4, nextBalance);
             insert.setString(5, description);
-            if (sqlite) insert.setString(6, LocalDateTime.now().toString());
-            else insert.setTimestamp(6, Timestamp.valueOf(LocalDateTime.now()));
+            insert.setString(6, LocalDateTime.now().toString());
             insert.executeUpdate();
             connection.commit();
             account.setBalance(nextBalance);
@@ -136,20 +96,18 @@ public final class BankingRepository implements AutoCloseable {
 
     public synchronized List<BankAccount> findAllAccounts() throws SQLException {
         List<BankAccount> accounts = new ArrayList<>();
-        try (Statement statement = connection.createStatement(); ResultSet result = statement.executeQuery("SELECT * FROM bank_accounts ORDER BY id")) {
+        try (Statement statement = connection.createStatement(); ResultSet result = statement.executeQuery("SELECT * FROM accounts ORDER BY id")) {
             while (result.next()) {
                 long id = result.getLong("id");
                 String owner = result.getString("owner");
                 BigDecimal balance = result.getBigDecimal("balance");
-                LocalDateTime createdAt = sqlite
-                    ? LocalDateTime.parse(result.getString("created_at"))
-                    : result.getTimestamp("created_at").toLocalDateTime();
+                LocalDateTime createdAt = LocalDateTime.parse(result.getString("created_at"));
                 String type = result.getString("account_type");
                 switch (type) {
                     case "SAVINGS" -> accounts.add(new SavingsAccount(id, owner, balance, createdAt));
                     case "CURRENT" -> accounts.add(new CurrentAccount(id, owner, balance, result.getBigDecimal("overdraft_limit"), createdAt));
-                    case "FIXED_DEPOSIT" -> accounts.add(new FixedDepositAccount(id, owner, balance,
-                            sqlite ? LocalDate.parse(result.getString("maturity_date")) : result.getDate("maturity_date").toLocalDate(), createdAt));
+                        case "FIXED_DEPOSIT" -> accounts.add(new FixedDepositAccount(id, owner, balance,
+                            LocalDate.parse(result.getString("maturity_date")), createdAt));
                     default -> throw new SQLException("Unsupported account type in database: " + type);
                 }
             }
@@ -159,14 +117,14 @@ public final class BankingRepository implements AutoCloseable {
 
     public synchronized List<Transaction> findTransactions(long accountId) throws SQLException {
         List<Transaction> transactions = new ArrayList<>();
-        try (PreparedStatement statement = connection.prepareStatement("SELECT * FROM bank_transactions WHERE account_id=? ORDER BY id")) {
+        try (PreparedStatement statement = connection.prepareStatement("SELECT * FROM transactions WHERE account_id=? ORDER BY id")) {
             statement.setLong(1, accountId);
             try (ResultSet result = statement.executeQuery()) {
                 while (result.next()) {
                     transactions.add(new Transaction(result.getLong("id"), result.getLong("account_id"),
                             result.getString("transaction_type"), result.getBigDecimal("amount"),
                             result.getBigDecimal("balance_after"), result.getString("description"),
-                            sqlite ? LocalDateTime.parse(result.getString("created_at")) : result.getTimestamp("created_at").toLocalDateTime()));
+                            LocalDateTime.parse(result.getString("created_at"))));
                 }
             }
         }
@@ -174,7 +132,7 @@ public final class BankingRepository implements AutoCloseable {
     }
 
     public synchronized long countAccounts() throws SQLException {
-        try (Statement statement = connection.createStatement(); ResultSet result = statement.executeQuery("SELECT COUNT(*) FROM bank_accounts")) {
+        try (Statement statement = connection.createStatement(); ResultSet result = statement.executeQuery("SELECT COUNT(*) FROM accounts")) {
             result.next();
             return result.getLong(1);
         }
