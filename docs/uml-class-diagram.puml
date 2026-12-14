@@ -1,0 +1,60 @@
+@startuml
+skinparam classAttributeIconSize 0
+
+abstract class BankAccount {
+  - id: Long
+  - owner: String
+  - balance: BigDecimal
+  - createdAt: LocalDateTime
+  + deposit(amount: BigDecimal): BigDecimal
+  + withdraw(amount: BigDecimal): BigDecimal
+  + calculateInterest(): BigDecimal
+  + getType(): String
+}
+
+class SavingsAccount {
+  + ANNUAL_RATE: BigDecimal = 3.5%
+}
+class CurrentAccount {
+  - overdraftLimit: BigDecimal
+  + calculateInterest(): BigDecimal = 0
+}
+class FixedDepositAccount {
+  - maturityDate: LocalDate
+  + ANNUAL_RATE: BigDecimal = 6.0%
+}
+
+class BankingService {
+  - repository: BankingRepository
+  + openAccount(account): long
+  + deposit(account, amount): void
+  + withdraw(account, amount): void
+  + applyInterest(account): BigDecimal
+  + getHistory(account): List<Transaction>
+}
+
+class BankingRepository {
+  - connection: Connection
+  + createAccount(account): long
+  + recordTransaction(account, balance, type, amount, description): void
+  + findAllAccounts(): List<BankAccount>
+  + findTransactions(accountId): List<Transaction>
+}
+
+record Transaction {
+  id: long
+  accountId: long
+  type: String
+  amount: BigDecimal
+  balanceAfter: BigDecimal
+  createdAt: LocalDateTime
+}
+
+BankAccount <|-- SavingsAccount
+BankAccount <|-- CurrentAccount
+BankAccount <|-- FixedDepositAccount
+BankingService --> BankingRepository
+BankingRepository ..> BankAccount : JDBC mapping
+BankingRepository ..> Transaction : persists
+BankAccount "1" -- "0..*" Transaction : ledger
+@enduml
